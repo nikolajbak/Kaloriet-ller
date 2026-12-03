@@ -16,7 +16,7 @@
 <link rel="apple-touch-icon" href="./apple-touch-icon.png">
 <link rel="icon" type="image/png" sizes="192x192" href="./icon-192.png">
 <link rel="icon" type="image/png" sizes="512x512" href="./icon-512.png">
-<link rel="stylesheet" href="style.css?v=112">
+<link rel="stylesheet" href="style.css?v=113">
 </head>
 <body>
 
@@ -32,7 +32,7 @@ var APP_VERSION = "31.1";
    id i tabellen "udgivelser". Modsat en git-commit-hash kan det indlejres i
    selve patchen uden en ekstra efterfoelgende commit, fordi id'et reserveres
    med nextval() foer patchen bygges, saa det er kendt paa forhaand. */
-var APP_BUILD = 112;
+var APP_BUILD = 113;
 /* Knibe-zoom: iOS ignorerer user-scalable=no, saa gestus stoppes her. */
 ["gesturestart","gesturechange","gestureend"].forEach(function(t){
   document.addEventListener(t,function(e){e.preventDefault();},{passive:false});
@@ -2298,8 +2298,9 @@ function normDage(d){
 }
 /* Den gamle fritekst (»Magnesium, D-vitamin«) deles i enkelte punkter. */
 function delBeskrivelse(t){
-  return String(t || "").split(/\s*(?:,|;|\n|\+|\bog\b)\s*/i)
-    .map(function(s){ return s.trim(); }).filter(Boolean);
+  /* Et komma mellem to cifre er et decimalkomma (»1,5 mg«), ikke en opdeling */
+  return String(t || "").replace(/(\d),(?=\d)/g, "$1\u0000").split(/\s*(?:,|;|\n|\+|\bog\b)\s*/i)
+    .map(function(s){ return s.replace(/\u0000/g, ",").trim(); }).filter(Boolean);
 }
 function normMedicin(raa){
   var m;
@@ -2318,9 +2319,12 @@ function normMedicin(raa){
   });
   if (!Array.isArray(m.punkter)){
     m.punkter = [];
+    /* Id'et afledes af slot og plads, saa to enheder, der migrerer de samme
+       gamle data, giver punkterne de samme id'er — ellers peger den ene enheds
+       afkrydsninger paa ingenting, naar den andens liste synkroniseres ind */
     ["morgen", "aften"].forEach(function(s){
-      delBeskrivelse(m[s].beskrivelse).forEach(function(n){
-        m.punkter.push({ id: nytMedId(), navn: n, dosis: "", slot: s, dage: MED_ALLE_DAGE.slice(), paakraevet: false });
+      delBeskrivelse(m[s].beskrivelse).forEach(function(n, i){
+        m.punkter.push({ id: "b-" + s + "-" + i, navn: n, dosis: "", slot: s, dage: MED_ALLE_DAGE.slice(), paakraevet: false });
       });
     });
     migreret = true;
@@ -2395,10 +2399,11 @@ function medSaetTaget(dag, id, taget){
   var koe = medKoe().filter(function(o){ return !(o.dag === dag && o.punkt === id); });
   koe.push({ dag: dag, punkt: id, taget: !!taget, kl: new Date().toISOString() });
   skriv(K_MEDKOE, JSON.stringify(koe));
+  medLokalUdgave++;
   opdaterBadge();
   medSynkSend();
 }
-var medSynkIGang = false;
+var medSynkIGang = false, medLokalUdgave = 0;
 function medSynkSend(){
   if (medSynkIGang || !session() || !navigator.onLine) return Promise.resolve();
   var koe = medKoe();
@@ -2418,14 +2423,23 @@ function medSynkSend(){
           return !(x.dag === o.dag && x.punkt === o.punkt && x.kl === o.kl); })));
       });
     });
-  }, Promise.resolve()).catch(function(){}).then(function(){ medSynkIGang = false; });
+  }, Promise.resolve()).then(function(){
+    medSynkIGang = false;
+    /* Kom der noget i koeen undervejs (fx Fortryd, mens afkrydsningen var i
+       luften), sendes det nu i stedet for foerst ved naeste opstart */
+    if (medKoe().length) return medSynkSend();
+  }, function(){ medSynkIGang = false; });
 }
 /* Skyen er sandheden for i gaar og i dag; det, der endnu ligger i koeen,
    laegges ovenpaa, saa en afkrydsning uden net ikke forsvinder igen. */
 function medSynkHent(){
   if (!session() || !navigator.onLine) return Promise.resolve(false);
   var idag = medDag(), igaar = dagKey(new Date(tilDato(idag).getTime() - 864e5 + 3600e3 * 12));
+  var udgave = medLokalUdgave;
   return sbRest("medicin_taget?select=dag,punkt,taget_kl&dag=gte." + igaar).then(function(r){
+    /* Er der krydset af undervejs, kan svaret vaere aeldre end afkrydsningen,
+       som maaske allerede er sendt og ude af koeen. Saa vent til naeste gang. */
+    if (udgave !== medLokalUdgave) return false;
     var a = medTagetAlle(), foer = JSON.stringify(a);
     a[igaar] = {}; a[idag] = {};
     (r || []).forEach(function(x){
@@ -2439,6 +2453,18 @@ function medSynkHent(){
     skriv(K_MEDTAGET, JSON.stringify(a));
     return JSON.stringify(a) !== foer;
   }).catch(function(){ return false; });
+}
+
+/* Indstillinger fra skyen (synkHent). Er et punkt foldet ud til redigering,
+   venter vi: redigeringen holder fast i sit eget objekt, og et nyt punkt er
+   endnu ikke gemt, saa en udskiftning ville tabe det stiltiende. */
+function medFraSky(raa){
+  if (medAaben && medPunkt(medAaben)) return false;
+  S.medicin = normMedicin(raa);
+  skriv(K_MEDICIN, JSON.stringify(S.medicin));
+  if (S.medicin.migreret) synkMaerk("#indst");
+  opdaterBadge();
+  return true;
 }
 
 /* --- Tal paa app-ikonet (Badging API; iOS 16.4+ som hjemmeskaerms-app) --- */
@@ -6346,7 +6372,7 @@ function synkHent(){
           if (d.profil){ S.profil = d.profil; skriv(K_PROFIL, JSON.stringify(d.profil)); }
           if (d.maal){ S.maal = d.maal; skriv(K_MAAL, String(d.maal)); }
           if (d.navn){ S.navn = d.navn; skriv(K_BRUGER, d.navn); }
-          if (d.medicin){ S.medicin = normMedicin(d.medicin); skriv(K_MEDICIN, JSON.stringify(S.medicin)); if (S.medicin.migreret) synkMaerk("#indst"); }
+          if (d.medicin) medFraSky(d.medicin);
           if (d.kaekhed){ S.kaekhed = d.kaekhed; skriv(K_KAEK, d.kaekhed); }
           if (typeof d.alkohol === "boolean"){ S.alkohol = d.alkohol; skriv(K_ALKOHOL, d.alkohol ? "1" : "0"); }
           rort = true;

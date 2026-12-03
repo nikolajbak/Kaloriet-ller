@@ -19,6 +19,7 @@ Personlig kaloriedagbog-PWA med AI-madanalyse til Nikolaj og hans kæreste
 python3 -m http.server 5173                 # appen lokalt
 node test/ui-kontrol.mjs                    # UI-kontrol: fejl, layout, trykflader, kontrast, funktion, skærmbilleder (~5 min)
 node test/ui-kontrol.mjs --opdater          # nye referencebilleder efter en bevidst visuel ændring (se dem igennem først)
+node --test test/medicin.test.mjs         # enhedstest af medicinblokken (afkrydsning, synk, migrering; ~1 s, intet net)
 node test/gemini-test.mjs <billede.jpg>     # måler appens ægte Gemini-kode mod API'et (bruger kvote, ingen asserts)
 sh tools/gemini-noegle.sh                   # brugeren lægger GEMINI_API_KEY i Supabase fra udklipsholderen
 ```
